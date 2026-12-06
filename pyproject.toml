@@ -1,6 +1,6 @@
 [project]
 name = "codal-mcp"
-version = "0.2.3"
+version = "0.2.4"
 description = "Unofficial read-only MCP server for codal.ir (کدال): disclosures, letters and financial statements of Iranian listed companies."
 readme = "README.md"
 license = "PolyForm-Noncommercial-1.0.0"

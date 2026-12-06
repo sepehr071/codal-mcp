@@ -1,4 +1,6 @@
+import asyncio
 import time
+from email.utils import formatdate
 
 import httpx
 import pytest
@@ -197,6 +199,48 @@ async def test_rate_limit_gives_clear_error_and_pauses_calls(client, api):
     r = await client.call_tool("cd_search_letters", {"symbol": "خودرو"})
     assert r.is_error and "rate limiting" in r.content[0].text
     assert len(api.calls) == 1  # no retry, and no new request during the pause
+
+
+async def test_rate_limit_stops_queued_calls_and_keeps_the_current_proxy(monkeypatch):
+    monkeypatch.setenv("CODAL_MCP_PROXY", "http://first.invalid,http://second.invalid")
+    started = asyncio.Event()
+    release = asyncio.Event()
+    calls = []
+
+    async def upstream(request):
+        calls.append(request)
+        if len(calls) == 1:
+            started.set()
+            await release.wait()
+            return httpx.Response(429, headers={"Retry-After": "240"})
+        return httpx.Response(200, json={})
+
+    http.set_transport(httpx.MockTransport(upstream))
+    running = asyncio.create_task(http.fetch(http.SEARCH + "/v2/q", {"PageNumber": 1}))
+    await started.wait()
+    queued = asyncio.create_task(http.fetch(http.SEARCH + "/v2/q", {"PageNumber": 2}))
+    await asyncio.sleep(0)
+    release.set()
+    results = await asyncio.gather(running, queued, return_exceptions=True)
+
+    assert all(isinstance(result, http.ApiError) and result.status == 429 for result in results)
+    assert all("wait about 240 seconds" in str(result) for result in results)
+    assert len(calls) == 1
+    assert http._proxy_index == 0
+
+
+async def test_rate_limit_honors_http_date_without_reading_error_body(client, api, monkeypatch):
+    monkeypatch.setattr(http, "MAX_BODY", 8)
+    now = int(time.time())
+    monkeypatch.setattr(http.time, "time", lambda: now)
+    retry_after = formatdate(now + 180, usegmt=True)
+    api[Q] = lambda r: httpx.Response(429, headers={"Retry-After": retry_after}, content=b"blocked by upstream")
+
+    r = await client.call_tool("cd_search_letters", {})
+    assert r.is_error and "wait about 180 seconds" in r.content[0].text
+    r = await client.call_tool("cd_search_letters", {"page": 2})
+    assert r.is_error and "rate limiting" in r.content[0].text
+    assert len(api.calls) == 1
 
 
 async def test_captcha_page_counts_as_rate_limit(client, api):

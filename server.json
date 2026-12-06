@@ -8,13 +8,13 @@
     "source": "github"
   },
   "websiteUrl": "https://github.com/sepehr071/codal-mcp",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "packages": [
     {
       "registryType": "pypi",
       "registryBaseUrl": "https://pypi.org",
       "identifier": "codal-mcp",
-      "version": "0.2.3",
+      "version": "0.2.4",
       "runtimeHint": "uvx",
       "transport": {
         "type": "stdio"
@@ -22,7 +22,7 @@
       "environmentVariables": [
         {
           "name": "CODAL_MCP_PROXY",
-          "description": "Optional HTTP proxy URL for the codal.ir requests; system proxy settings are ignored. codal.ir often answers only Iranian connections. Also accepts a comma-separated list: one is used until it gets blocked or fails to connect, then the next.",
+          "description": "Optional HTTP proxy URL for codal.ir requests. System proxy settings are ignored. codal.ir often answers only Iranian connections. A comma-separated list allows failover on connection errors.",
           "isRequired": false,
           "isSecret": false
         }

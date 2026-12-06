@@ -10,9 +10,12 @@ from __future__ import annotations
 import asyncio
 import copy
 import json as json_lib
+import math
 import os
 import random
 import time
+from datetime import timezone
+from email.utils import parsedate_to_datetime
 from typing import Any
 
 import httpx
@@ -44,7 +47,7 @@ PAGE_HEADERS = {
 
 MIN_INTERVAL = 2.0  # seconds between two requests to codal.ir; all requests are serialized
 JITTER = (0.1, 0.5)  # extra seconds added to each gap
-BLOCK_COOLDOWN = 60  # seconds to stop calling codal.ir after a 429 or captcha (shared servers recover fast)
+BLOCK_COOLDOWN = 60  # minimum pause after a 429 or captcha, in seconds
 MAX_RETRIES = 1  # read timeouts, network errors and 5xx only; connect timeouts, 429 and 403 are never retried
 RETRY_DELAY = 2.0  # seconds before the retry
 CACHE_TTL = 120  # seconds; default for searches
@@ -101,20 +104,15 @@ def _proxies() -> list[str]:
     return [p.strip() for p in os.environ.get("CODAL_MCP_PROXY", "").split(",") if p.strip()]
 
 
-def _next_proxy(client: httpx.AsyncClient) -> bool:
-    """Sticky pool: move to the next proxy after a block or connect error; the next call rebuilds the client.
-
-    Returns True when there was another proxy to move to. The old client is closed late because other requests
-    may still use it.
-    """
+def _next_proxy(client: httpx.AsyncClient) -> None:
+    """Move to the next configured proxy after a connection error."""
     global _client, _proxy_index
     if len(_proxies()) < 2 or client is not _client:
-        return False
+        return
     _client, _proxy_index = None, _proxy_index + 1
     t = asyncio.create_task(_close_later(client))
     _retired.add(t)
     t.add_done_callback(_retired.discard)
-    return True
 
 
 async def _close_later(client: httpx.AsyncClient) -> None:
@@ -155,13 +153,27 @@ def _blocked_message(seconds: int) -> str:
     )
 
 
+def _cooldown(retry_after: str | None) -> int:
+    if not retry_after:
+        return BLOCK_COOLDOWN
+    value = retry_after.strip()
+    try:
+        if value.isascii() and value.isdecimal():
+            return max(BLOCK_COOLDOWN, min(int(value), 2**31 - 1))
+        date = parsedate_to_datetime(value)
+        if date.tzinfo is None:
+            date = date.replace(tzinfo=timezone.utc)
+        return max(BLOCK_COOLDOWN, math.ceil(date.timestamp() - time.time()))
+    except (ValueError, OverflowError, OSError):
+        return BLOCK_COOLDOWN
+
+
 async def fetch(url: str, params: dict[str, Any] | None = None, text: bool = False, ttl: float = CACHE_TTL) -> Any:
     """GET an endpoint and return the parsed JSON body, or the decoded body of a page when `text`.
 
-    Answers are cached for `ttl` seconds. A 429 or captcha page raises at once and pauses all calls for
-    BLOCK_COOLDOWN seconds; timeouts, network errors and 5xx are retried once.
+    Answers are cached for `ttl` seconds. A 429 or captcha pauses new upstream calls for at least
+    BLOCK_COOLDOWN seconds. Read timeouts, network errors and 5xx are retried once.
     """
-    global _blocked_until
     query = {k: v for k, v in (params or {}).items() if v is not None}
     host = httpx.URL(url).host
     if host not in HOSTS:
@@ -177,7 +189,7 @@ async def fetch(url: str, params: dict[str, Any] | None = None, text: bool = Fal
     for attempt in range(MAX_RETRIES + 1):
         last = attempt == MAX_RETRIES
         try:
-            r, content, client = await _request(url, query, headers, host)
+            r, content = await _request(url, query, headers, host, text)
         except ApiError as e:
             # A connect timeout is codal.ir ignoring this IP (it hangs for non-Iranian ones): a retry only waits again.
             # curl_cffi raises a plain TimeoutException for both kinds, so its message tells them apart.
@@ -190,13 +202,6 @@ async def fetch(url: str, params: dict[str, Any] | None = None, text: bool = Fal
             continue
         break
 
-    blocked = r.status_code == 429 or (text and b"Captcha.aspx/GetCaptchaImage" in content)
-    if blocked or r.status_code == 403:
-        rotated = _next_proxy(client)  # blocked: the next call goes through the next proxy, if there is one
-        if blocked:
-            if not rotated:
-                _blocked_until = time.monotonic() + BLOCK_COOLDOWN
-            raise ApiError(_blocked_message(BLOCK_COOLDOWN), 429)
     if r.status_code >= 400:
         raise ApiError(_status_message(r, host), r.status_code)
     if text:
@@ -212,19 +217,23 @@ async def fetch(url: str, params: dict[str, Any] | None = None, text: bool = Fal
     return body
 
 
-async def _request(url, query, headers, host) -> tuple[httpx.Response, bytes, httpx.AsyncClient]:
-    global _lock, _last
-    if (left := _blocked_until - time.monotonic()) > 0:
-        raise ApiError(_blocked_message(max(1, round(left))), 429)
+async def _request(url, query, headers, host, text) -> tuple[httpx.Response, bytes]:
+    global _lock, _last, _blocked_until
     if _lock is None:
         _lock = asyncio.Lock()
     async with _lock:  # one request at a time, at least MIN_INTERVAL apart
+        if (left := _blocked_until - time.monotonic()) > 0:
+            raise ApiError(_blocked_message(math.ceil(left)), 429)
         if (wait := _last + MIN_INTERVAL + random.uniform(*JITTER) - time.monotonic()) > 0:
             await asyncio.sleep(wait)
         client = _get_client()
         try:
             async with client.stream("GET", url, params=query, headers=headers) as r:
-                content = await _read_capped(r, host)
+                content = b"" if r.status_code == 429 else await _read_capped(r, host)
+                if r.status_code == 429 or (text and b"Captcha.aspx/GetCaptchaImage" in content):
+                    seconds = _cooldown(r.headers.get("retry-after"))
+                    _blocked_until = time.monotonic() + seconds
+                    raise ApiError(_blocked_message(seconds), 429)
         except httpx.TimeoutException as e:
             raise ApiError(f"{host} did not answer in time. Try again in a moment.") from e
         except httpx.RequestError as e:
@@ -236,7 +245,7 @@ async def _request(url, query, headers, host) -> tuple[httpx.Response, bytes, ht
             ) from e
         finally:
             _last = time.monotonic()
-    return r, content, client
+    return r, content
 
 
 async def _read_capped(r: httpx.Response, host: str) -> bytes:
@@ -252,7 +261,7 @@ async def _read_capped(r: httpx.Response, host: str) -> bytes:
 def _status_message(r: httpx.Response, host: str) -> str:
     code = r.status_code
     if code == 403:
-        return f"{host} blocked the request (HTTP 403). Try another network or set CODAL_MCP_PROXY."
+        return f"{host} blocked the request (HTTP 403). Check Codal's access requirements."
     if code >= 500:
         return f"{host} had a server error (HTTP {code}). Try again later."
     return f"{host} rejected the request (HTTP {code})."
