@@ -84,6 +84,13 @@ async def test_search_sends_site_filters_and_returns_ascii_rows(client, api):
     }
 
 
+async def test_unfiltered_search_matches_the_browser(client, api):
+    api[Q] = fixture("search_foolad.json")
+    r = await client.call_tool("cd_search_letters", {})
+    assert not r.is_error and len(r.structured_content["letters"]) == 20
+    assert api.calls[0].url.params["search"] == "false"
+
+
 async def test_search_rejects_gregorian_date(client, api):
     api[Q] = fixture("search_foolad.json")
     r = await client.call_tool("cd_search_letters", {"from_date": "2026-10-01"})
@@ -201,8 +208,7 @@ async def test_rate_limit_gives_clear_error_and_pauses_calls(client, api):
     assert len(api.calls) == 1  # no retry, and no new request during the pause
 
 
-async def test_rate_limit_stops_queued_calls_and_keeps_the_current_proxy(monkeypatch):
-    monkeypatch.setenv("CODAL_MCP_PROXY", "http://first.invalid,http://second.invalid")
+async def test_rate_limit_stops_queued_calls():
     started = asyncio.Event()
     release = asyncio.Event()
     calls = []
@@ -226,7 +232,22 @@ async def test_rate_limit_stops_queued_calls_and_keeps_the_current_proxy(monkeyp
     assert all(isinstance(result, http.ApiError) and result.status == 429 for result in results)
     assert all("wait about 240 seconds" in str(result) for result in results)
     assert len(calls) == 1
-    assert http._proxy_index == 0
+
+
+async def test_codal_connection_ignores_proxy_settings(monkeypatch):
+    monkeypatch.setenv("CODAL_MCP_PROXY", "http://legacy.invalid:8080")
+    monkeypatch.setenv("HTTPS_PROXY", "http://system.invalid:8080")
+    selected = {}
+
+    def transport(**options):
+        selected.update(options)
+        return httpx.MockTransport(lambda request: httpx.Response(200, json={}))
+
+    monkeypatch.setattr(http, "_XhrTransport", transport)
+    await http.fetch(http.SEARCH + "/v2/q")
+
+    assert selected.get("proxy") is None
+    assert selected["curl_options"][http.CurlOpt.NOPROXY] == "*"
 
 
 async def test_rate_limit_honors_http_date_without_reading_error_body(client, api, monkeypatch):

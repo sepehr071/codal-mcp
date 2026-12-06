@@ -73,6 +73,7 @@ def _symbol(v: str | None) -> str | None:
 
 async def _search(params: dict[str, Any], ttl: float) -> dict[str, Any]:
     # The flags codal's own search page sends (setDefaultSearchModel); -1 means any.
+    filters = {k: v for k, v in params.items() if v is not None}
     query = {
         "Audited": "true",
         "AuditorRef": -1,
@@ -91,8 +92,8 @@ async def _search(params: dict[str, Any], ttl: float) -> dict[str, Any]:
         "Publisher": "false",
         "ReportingType": -1,
         "TracingNo": -1,
-        "search": "true",
-        **{k: v for k, v in params.items() if v is not None},
+        "search": "true" if filters.keys() - {"PageNumber"} else "false",
+        **filters,
     }
     body = await fetch(f"{SEARCH}/v2/q", query, ttl=ttl)
     if not isinstance(body, dict) or not isinstance(body.get("Letters"), list):

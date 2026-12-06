@@ -11,7 +11,6 @@ import asyncio
 import copy
 import json as json_lib
 import math
-import os
 import random
 import time
 from datetime import timezone
@@ -65,8 +64,6 @@ _client: httpx.AsyncClient | None = None
 _lock: asyncio.Lock | None = None
 _last = 0.0  # monotonic time the last request was sent
 _blocked_until = 0.0
-_proxy_index = 0
-_retired: set[asyncio.Task] = set()
 _cache: dict[tuple, tuple[float, float, Any]] = {}  # key -> (stored at, ttl, body)
 
 
@@ -94,38 +91,15 @@ class ApiError(ToolError):
 
 def set_transport(transport: httpx.AsyncBaseTransport | None) -> None:
     """Swap the transport (tests use httpx.MockTransport). Drops the current client, cache and block state."""
-    global _transport, _client, _lock, _proxy_index, _last, _blocked_until
-    _transport, _client, _lock, _proxy_index, _last, _blocked_until = transport, None, None, 0, 0.0, 0.0
+    global _transport, _client, _lock, _last, _blocked_until
+    _transport, _client, _lock, _last, _blocked_until = transport, None, None, 0.0, 0.0
     _cache.clear()
-
-
-def _proxies() -> list[str]:
-    """CODAL_MCP_PROXY: one proxy URL, or a comma-separated list used one at a time."""
-    return [p.strip() for p in os.environ.get("CODAL_MCP_PROXY", "").split(",") if p.strip()]
-
-
-def _next_proxy(client: httpx.AsyncClient) -> None:
-    """Move to the next configured proxy after a connection error."""
-    global _client, _proxy_index
-    if len(_proxies()) < 2 or client is not _client:
-        return
-    _client, _proxy_index = None, _proxy_index + 1
-    t = asyncio.create_task(_close_later(client))
-    _retired.add(t)
-    t.add_done_callback(_retired.discard)
-
-
-async def _close_later(client: httpx.AsyncClient) -> None:
-    await asyncio.sleep(40)  # longer than any request (the tool DEADLINE is 15 s)
-    await client.aclose()
 
 
 def _get_client() -> httpx.AsyncClient:
     global _client
     if _client is None:
-        # System proxy settings are ignored; the proxy only comes from CODAL_MCP_PROXY. curl_cffi presents
-        # Chrome's TLS/HTTP2 fingerprint and default headers. The proxy goes to the transport.
-        proxies = _proxies()
+        # Codal needs a direct connection from Iran. Disable proxies at both transport layers.
         _client = httpx.AsyncClient(
             transport=_transport
             or _XhrTransport(
@@ -134,7 +108,6 @@ def _get_client() -> httpx.AsyncClient:
                 curl_options={
                     CurlOpt.NOPROXY: "*"
                 },  # httpx-curl-cffi drops its own NOPROXY unless this dict is non-empty
-                proxy=proxies[_proxy_index % len(proxies)] if proxies else None,
                 max_connections=4,
             ),
             headers=HEADERS,
@@ -237,12 +210,7 @@ async def _request(url, query, headers, host, text) -> tuple[httpx.Response, byt
         except httpx.TimeoutException as e:
             raise ApiError(f"{host} did not answer in time. Try again in a moment.") from e
         except httpx.RequestError as e:
-            if isinstance(e, httpx.ConnectError | httpx.ProxyError):
-                _next_proxy(client)
-            raise ApiError(
-                f"Could not reach {host} ({type(e).__name__}). codal.ir often answers only connections from Iran: "
-                "check the internet connection, or set CODAL_MCP_PROXY to an Iranian HTTP proxy."
-            ) from e
+            raise ApiError(f"Could not reach {host} ({type(e).__name__}). Check the direct Iranian connection.") from e
         finally:
             _last = time.monotonic()
     return r, content

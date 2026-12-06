@@ -29,7 +29,7 @@ codal-mcp is an unofficial, read-only MCP server with 5 tools that turns those l
 
 - **What:** unofficial MCP server (model context protocol) for codal.ir, the disclosure system of companies and funds listed on Iranian exchanges (Tehran Stock Exchange, Iran Fara Bourse, commodity and energy exchanges, and registered unlisted companies).
 - **Install:** `uvx codal-mcp` or `claude mcp add codal -- uvx codal-mcp`. Transport: stdio. Needs [uv](https://docs.astral.sh/uv/getting-started/installation/) (Python 3.10+).
-- **Auth:** none, no API key or account. Optional `CODAL_MCP_PROXY` (HTTP proxy URL, or a comma-separated list); system proxy settings are ignored.
+- **Auth:** no API key or account required.
 - **Access:** read-only. It cannot log in or file anything, so no confirmation is needed before calling any tool.
 - **Tools:** 5, all prefixed `cd_`. Typical sequence: `cd_company` -> `cd_search_letters` -> `cd_letter`.
   `cd_letter_types` gives letter type ids for filtering; `cd_financial_years` gives a company's fiscal year ends.
@@ -37,7 +37,7 @@ codal-mcp is an unofficial, read-only MCP server with 5 tools that turns those l
 - **Do not use when:** the user wants share prices, order books or market indices (use [tsetmc-mcp](https://github.com/sepehr071/tsetmc-mcp)), or wants to trade.
 - **Output:** compact JSON with ASCII digits. Dates are Jalali (`YYYY/MM/DD`), Tehran time. Report amounts are as published, usually **million Rial** (see `unit_note`).
 - **Rate limit:** codal.ir blocks an IP for up to an hour after a burst of requests. Make few, targeted calls and reuse results. If a tool says codal.ir is rate limiting, stop and wait.
-- **Network:** codal.ir often answers only Iranian connections. If requests time out, set `CODAL_MCP_PROXY` to an Iranian HTTP proxy.
+- **Network:** run the server on a direct Iranian internet connection.
 - **Machine-readable:** [`server.json`](https://github.com/sepehr071/codal-mcp/blob/main/server.json) and the
   [iran-mcp catalog](https://github.com/sepehr071/iran-mcp).
 
@@ -186,7 +186,7 @@ All 5 tools are annotated `readOnlyHint: true`.
 ## Good to know
 
 - **Rate limit.** codal.ir answers HTTP 429 and shows a captcha after a burst of requests, then blocks the IP for up to an hour. The server sends one request at a time, at least 2 seconds apart, keeps the company list and letter types for 12 hours, letters for an hour and searches for 2 minutes, and never retries a 429. A 429 or captcha pauses queued and new upstream requests for at least 60 seconds, or longer if Codal sends a `Retry-After` header. The server reports the wait time and can still serve cached answers.
-- **Iranian connection.** codal.ir often does not answer connections from outside Iran (from a foreign VPN exit, requests timed out in our tests). Set `CODAL_MCP_PROXY` to an HTTP proxy with an Iranian exit. System proxy variables are ignored on purpose.
+- **Iranian connection.** The server connects directly to codal.ir and ignores proxy settings. Run it on a machine with direct internet access from Iran.
 - **Units.** Statement and report amounts are as published, usually million Rial; `unit_note` quotes the page. EPS is in Rial. Divide Rial by 10 for Toman.
 - **Tables are text.** Each table row is one line with cells separated by ` | `. Numbers have no thousands separators, and negatives are `-N` where the site shows `(N)`. Income statements have two «درصد تغيير» columns: change against the same period last year and against the last full year.
 - **One sheet at a time.** Financial statements are split into sheets; `cd_letter` returns the list of `sheets` and takes `sheet` to read another one (for example `0` for the balance sheet).
@@ -225,8 +225,7 @@ uses, without login, and returns compact JSON.
 <details>
 <summary><b>Does it work outside Iran?</b></summary>
 
-Often not directly: codal.ir did not answer requests from a foreign VPN exit in our tests. Run it on an Iranian
-connection, or set `CODAL_MCP_PROXY` to an HTTP proxy with an Iranian exit.
+Run the MCP server on a machine with a direct Iranian internet connection. Your assistant can connect to that server through a hosted MCP router.
 </details>
 
 <details>
@@ -264,12 +263,6 @@ No. It only reads what companies published. Nothing it returns is financial advi
 npx @modelcontextprotocol/inspector uvx codal-mcp
 ```
 </details>
-
-## Configuration
-
-| Variable | Default | Meaning |
-|---|---|---|
-| `CODAL_MCP_PROXY` | unset | Optional HTTP proxy URL for codal.ir requests. System proxy settings are ignored. A comma-separated list allows failover on connection errors. |
 
 <a id="فارسی"></a>
 
